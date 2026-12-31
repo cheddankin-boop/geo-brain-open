@@ -1,0 +1,5 @@
+# GB Drill / Скважины
+
+Five explicit CSV tables: collar (hole_id,x,y,z), survey (hole_id,md,azimuth,dip), sample intervals (sample_id,hole_id,from,to), lithology (hole_id,from,to,lithology), faults (hole_id,from,to,state). XYZ metres east/north/up in one CRS, azimuth clockwise from north, dip positive up (downward drilling negative). Survey requires MD 0 and coverage of the entire sample; no extrapolation. Minimum curvature with spherical interpolation within a survey interval. Coincident or antipodal survey stations rejected. Sample coordinate is the point at mid-MD, not average grade or a block estimate.
+
+Fault state is fz or no_fz, with unknown for unlogged intervals and conflict for contradictory overlapping logs. Overlap of same label counted only once. Lithology fractions are measured-depth fractions, not true thickness. Duplicate sample IDs, missing survey and out-of-range intervals retained as status records, excluded from derived spatial CSV. No geological interpretation or grade imputation. Explicit core midpoint conversion can feed GB Data Fusion; channel coordinates remain independent. Synthetic tests only.
