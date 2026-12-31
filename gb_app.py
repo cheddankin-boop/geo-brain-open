@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from gb_data_fusion import FusionProject, read_text, save_fusion, load_fusion
 from gb_drill import DrillBundle, save_drill, load_drill, project_schema
+from gb_scene import drill_segments, clip_segment, inside, blend, layer_color
 
 MAX_POINTS = 20000
 MAX_WORK = 2000000
@@ -111,6 +112,10 @@ def desktop(gui_smoke=False):
     rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
     exit_code=0
     fusion=None; drill_bundle=None
+    scene_owner=None; scene=()
+    layers={name:tk.BooleanVar(value=True) for name in ('samples','blocks','trajectory','lithology','fault')}
+    section_axis=tk.StringVar(value='All'); section_center=tk.StringVar(value='0'); section_width=tk.StringVar(value='20')
+    section=None; opacity=tk.DoubleVar(value=1.0)
     sample_kind=tk.StringVar(value='core')
     element=tk.StringVar(value='Au')
     fusion_status=tk.StringVar(value='')
@@ -127,28 +132,56 @@ def desktop(gui_smoke=False):
         'size':('Размер сетки, м','Grid size, m'),
         'updates':('Проверить обновления','Check for updates'),
         'fusion':('Объединить базы CSV','Join assay + spatial CSV'),
-        'drill':('Импорт скважин','Import drillholes')}
+        'drill':('Импорт скважин','Import drillholes'),
+        'layers':('Слои и разрезы','Layers and sections')}
     def msg(ru,en): return ru if lang.get()=='RU' else en
     def draw(_=None):
+        nonlocal scene_owner,scene
         canvas.delete('all')
         w,h=max(canvas.winfo_width(),1),max(canvas.winfo_height(),1)
-        if not rows:
+        if scene_owner is not drill_bundle:
+            scene=drill_segments(drill_bundle.drill) if drill_bundle is not None else ()
+            scene_owner=drill_bundle
+        extent=[r[:3] for r in rows]+[r[:3] for r in blocks]
+        extent.extend(p for s in scene for p in (s.a,s.b))
+        if not extent:
             canvas.create_text(w/2,h/2,fill='#e4edf5',text=msg('Нет измеренных привязанных проб','No linked measured samples'))
             status.set('0');return
-        bounds=[(min(r[i] for r in rows),max(r[i] for r in rows)) for i in range(3)]
+        bounds=[(min(r[i] for r in extent),max(r[i] for r in extent)) for i in range(3)]
         center=[(lo+hi)/2 for lo,hi in bounds]
         scale=min(w,h)/max(10,*[(hi-lo)*1.6 for lo,hi in bounds])*zoom
         def project(r):
             x,y,z=[r[i]-center[i] for i in range(3)]
             u=x*math.cos(a)-y*math.sin(a); v=x*math.sin(a)+y*math.cos(a)
             return w/2+u*scale,h/2-(z*math.cos(b)-v*math.sin(b))*scale,v*math.cos(b)+z*math.sin(b)
-        for r in sorted(blocks,key=lambda r:project(r)[2]):
-            x,y,_=project(r)
-            color='#d3a33c' if r[3]>=1 else '#527c9c'
-            canvas.create_rectangle(x-4,y-4,x+4,y+4,outline=color)
-        for r in sorted(rows,key=lambda r:project(r)[2]):
-            x,y,_=project(r); color='#ffbf45' if r[3]>=3 else '#48d5ab' if r[3]>=1 else '#527c9c'
-            canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,outline='')
+        visible=[]
+        for s in scene:
+            if not layers[s.layer].get():continue
+            clipped=clip_segment(s.a,s.b,section)
+            if clipped is not None:
+                p,q=map(project,clipped)
+                visible.append(((p[2]+q[2])/2,s,p,q))
+        # Wide lithology, then narrower FZ, with trajectory behind both.
+        for layer in ('trajectory','lithology','fault'):
+            for _,s,p,q in sorted(visible,key=lambda v:v[0]):
+                if s.layer!=layer:continue
+                color=blend(layer_color(layer,s.label),'#101820',opacity.get())
+                canvas.create_line(p[0],p[1],q[0],q[1],fill=color,width={'trajectory':2,'lithology':8,'fault':3}[layer],
+                    dash=(3,3) if s.label in ('unknown','conflict') else (),tags=(layer,))
+        if layers['blocks'].get():
+            for r in sorted(blocks,key=lambda r:project(r)[2]):
+                if not inside(r,section):continue
+                x,y,_=project(r)
+                color='#d3a33c' if r[3]>=1 else '#527c9c'
+                canvas.create_rectangle(x-4,y-4,x+4,y+4,outline=blend(color,'#101820',opacity.get()),tags=('blocks',))
+        if layers['samples'].get():
+            for r in sorted(rows,key=lambda r:project(r)[2]):
+                if not inside(r,section):continue
+                x,y,_=project(r); color='#ffbf45' if r[3]>=3 else '#48d5ab' if r[3]>=1 else '#527c9c'
+                canvas.create_oval(x-2,y-2,x+2,y+2,fill=blend(color,'#101820',opacity.get()),outline='',tags=('samples',))
+        if section is not None:
+            axis,lo,hi=section
+            canvas.create_text(12,34,anchor='nw',fill='#e4edf5',text=f'{"XYZ"[axis]}: {lo:.2f} .. {hi:.2f} m')
         canvas.create_text(12,12,anchor='nw',fill='#e4edf5',text=element.get()+msg(', г/т | Точечные оценки, не запасы',', g/t | Point estimates, not reserves'))
         status.set(msg('Пробы: ','Samples: ')+str(len(rows))+msg(' | Узлы: ',' | Nodes: ')+str(len(blocks)))
     def replace(new):
@@ -210,6 +243,29 @@ def desktop(gui_smoke=False):
             if drill_bundle is not None: save_drill(p,drill_bundle)
             elif fusion is not None: save_fusion(p,fusion)
             else: save_project(p,rows)
+    def layer_dialog():
+        nonlocal section
+        dialog=tk.Toplevel(root);dialog.title(msg('Слои и разрезы','Layers and sections'));dialog.transient(root)
+        panel=ttk.Frame(dialog,padding=14);panel.pack(fill='both',expand=True)
+        for name,ru,en in [('trajectory','Траектории','Trajectories'),('lithology','Литология','Lithology'),('fault','FZ и статус описания','FZ and log status'),('samples','Пробы','Samples'),('blocks','Узлы IDW','IDW nodes')]:
+            ttk.Checkbutton(panel,text=msg(ru,en),variable=layers[name],command=draw).pack(anchor='w')
+        ttk.Label(panel,text=msg('Яркость слоёв (имитация прозрачности)','Layer brightness (opacity approximation)')).pack(anchor='w',pady=(10,0))
+        ttk.Scale(panel,from_=0,to=1,variable=opacity,command=lambda _:draw()).pack(fill='x')
+        ttk.Label(panel,text=msg('Разрез: ось, центр и полная ширина, м','Section: axis, center and full width, m')).pack(anchor='w',pady=(10,0))
+        ttk.Combobox(panel,textvariable=section_axis,values=['All','X','Y','Z'],state='readonly').pack(fill='x')
+        ttk.Entry(panel,textvariable=section_center).pack(fill='x');ttk.Entry(panel,textvariable=section_width).pack(fill='x')
+        def apply_section():
+            nonlocal section
+            try:
+                if section_axis.get()=='All':section=None
+                else:
+                    center=float(section_center.get());width=float(section_width.get())
+                    if not math.isfinite(center) or not math.isfinite(width) or width<=0:raise ValueError('Invalid section')
+                    section=('XYZ'.index(section_axis.get()),center-width/2,center+width/2)
+                draw()
+            except ValueError as exc:messagebox.showerror('GEO BRAIN',str(exc),parent=dialog)
+        ttk.Button(panel,text=msg('Применить разрез','Apply section'),command=apply_section).pack(fill='x',pady=4)
+        ttk.Label(panel,text=msg('FZ: красный; нет FZ: зелёный; неизвестно: серый пунктир; конфликт: пурпурный пунктир','FZ: red; no FZ: green; unknown: dashed grey; conflict: dashed magenta'),wraplength=310).pack(pady=5)
     def request_updates():
         nonlocal exit_code
         if messagebox.askyesno('GEO BRAIN', msg('Приложение закроется. Несохранённые данные и расчёты будут потеряны. Продолжить?', 'The application will close. Unsaved data and calculations will be lost. Continue?'),parent=root):
@@ -240,7 +296,7 @@ def desktop(gui_smoke=False):
         draw()
     selector=ttk.Combobox(sidebar,textvariable=lang,values=['RU','EN'],state='readonly',width=7)
     selector.pack();selector.bind('<<ComboboxSelected>>',translate)
-    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('drill',import_drill),('open',open_file),('save',save_file),('reset',reset)]:
+    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('drill',import_drill),('open',open_file),('save',save_file),('layers',layer_dialog),('reset',reset)]:
         labels[key]=ttk.Button(sidebar,command=guarded(fn));labels[key].pack(fill='x',pady=4)
     for variable,values in [(sample_kind,['core','channel']),(element,['Au','Ag'])]:
         choice=ttk.Combobox(sidebar,textvariable=variable,values=values,state='readonly',width=10)
@@ -278,7 +334,14 @@ def desktop(gui_smoke=False):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'drill.json';save_drill(path,drill_bundle)
             if load_drill(path).data()!=drill_bundle.data():raise RuntimeError('Drill bundle roundtrip mismatch')
-        root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');print('Drill view smoke OK');return
+        for tag in ('trajectory','lithology','fault','samples','blocks'):
+            if not canvas.find_withtag(tag):raise RuntimeError('Missing layer '+tag)
+        layers['fault'].set(False);draw()
+        if canvas.find_withtag('fault'):raise RuntimeError('Hidden fault layer still visible')
+        layers['fault'].set(True);section=(2,-4,-1);draw()
+        if canvas.find_withtag('samples') or not canvas.find_withtag('trajectory'):raise RuntimeError('Section filtering mismatch')
+        section=None;draw()
+        root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');print('Drill view smoke OK');print('Layer and section smoke OK');return
     root.mainloop()
     return exit_code
 
