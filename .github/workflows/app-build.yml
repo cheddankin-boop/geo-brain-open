@@ -1,0 +1,26 @@
+name: Windows desktop prototype
+on:
+  push:
+    paths: ['gb_app.py', 'tests/test_gb_app.py', '.github/workflows/app-build.yml']
+  pull_request:
+    paths: ['gb_app.py', 'tests/test_gb_app.py', '.github/workflows/app-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: python gb_app.py --self-test
+      - run: python -m pip install PyInstaller==6.11.1
+      - run: python -m PyInstaller --clean --noconfirm --onefile --name GeoBrainApp gb_app.py
+      - run: dist/GeoBrainApp.exe --self-test
+      - name: Verify native window and render
+        run: dist/GeoBrainApp.exe --gui-smoke
+      - run: Get-FileHash dist/GeoBrainApp.exe -Algorithm SHA256

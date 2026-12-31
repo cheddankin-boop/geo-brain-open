@@ -1,0 +1,210 @@
+"""Independent, offline desktop development prototype. Point estimates, not reserves."""
+import argparse
+import csv
+import io
+import json
+import math
+import os
+import tempfile
+from pathlib import Path
+
+MAX_POINTS = 20000
+MAX_WORK = 2000000
+
+
+def validate(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_POINTS:
+        raise ValueError('Expected 1..20000 sample rows')
+    out = []
+    for row in rows:
+        if not isinstance(row, (tuple, list)) or len(row) != 4:
+            raise ValueError('Expected X,Y,Z,Au')
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in row):
+            raise ValueError('Expected numeric values')
+        if not all(math.isfinite(v) and abs(v) <= 1e9 for v in row) or row[3] < 0:
+            raise ValueError('Invalid coordinate or Au grade')
+        out.append(tuple(map(float, row)))
+    return out
+
+
+def read_csv(text):
+    reader = csv.reader(io.StringIO(text.lstrip('\ufeff')))
+    if [v.strip().lower() for v in next(reader, [])] != ['x','y','z','au']:
+        raise ValueError('Expected x,y,z,au CSV; do not mix sample supports')
+    rows = []
+    for r in reader:
+        if not r: continue
+        if len(r) != 4 or len(rows) >= MAX_POINTS:
+            raise ValueError('Invalid CSV row or sample limit exceeded')
+        rows.append(tuple(float(v) for v in r))
+    return validate(rows)
+
+
+def demo():
+    return validate([[x,y,z,0.12+4*math.exp(-((x-0.45*z-12*math.sin(y/25))/10)**2)]
+                     for x in range(-60,61,20) for y in range(-40,41,20)
+                     for z in range(-80,1,10)])
+
+
+def idw(rows, target, power=2, neighbors=12):
+    near = sorted((math.dist(r[:3],target),r[3]) for r in rows)
+    exact = [v for d,v in near if d == 0]
+    if exact: return sum(exact)/len(exact)
+    near = near[:neighbors]
+    scale = near[0][0]
+    weights = [(scale/d)**power for d,_ in near]
+    return sum(w*v for w,(_,v) in zip(weights,near))/sum(weights)
+
+
+def estimates(rows, size=20, power=2, neighbors=12):
+    rows = validate(rows)
+    if not math.isfinite(size) or not 1<=size<=100 or not 1<=power<=4 or not isinstance(neighbors,int) or not 1<=neighbors<=32:
+        raise ValueError('Invalid grid or IDW settings')
+    bounds = [(min(r[i] for r in rows),max(r[i] for r in rows)) for i in range(3)]
+    counts = [max(1,math.ceil((hi-lo)/size)) for lo,hi in bounds]
+    n = math.prod(counts)
+    if n > 10000 or n*len(rows)>MAX_WORK:
+        raise ValueError('Grid work limit: increase block size')
+    axes = [[lo+i*size+min(size,hi-lo-i*size)/2 for i in range(count)]
+            for (lo,hi),count in zip(bounds,counts)]
+    return [(x,y,z,idw(rows,(x,y,z),power,neighbors)) for x in axes[0] for y in axes[1] for z in axes[2]]
+
+
+def save_project(path, rows):
+    """New point-preview schema only; never overwrite an existing project."""
+    rows = validate(rows)
+    data = json.dumps({'schema':'gb-point-preview-1','samples':rows},allow_nan=False)
+    path=Path(path)
+    with path.open('x',encoding='utf-8') as f:
+        f.write(data)
+
+
+def load_project(path):
+    path=Path(path)
+    if path.stat().st_size>8*1024*1024: raise ValueError('Project too large')
+    data=json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data,dict) or data.get('schema')!='gb-point-preview-1' or set(data)!={'schema','samples'}:
+        raise ValueError('Unsupported point-preview schema; original project unchanged')
+    return validate(data['samples'])
+
+
+def self_test():
+    rows=read_csv('x,y,z,au\n0,0,0,0\n10,0,0,2\n')
+    assert abs(idw(rows,(5,0,0))-1)<1e-12
+    assert len(estimates(rows))==1
+    with tempfile.TemporaryDirectory() as d:
+        path=Path(d)/'synthetic.json'
+        save_project(path,rows)
+        assert load_project(path)==rows
+    print('GeoBrainApp self-test OK')
+
+
+def desktop(gui_smoke=False):
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, ttk
+    root=tk.Tk()
+    root.title('GEO BRAIN Open | development preview')
+    root.geometry('1050x700')
+    root.configure(bg='#17212b')
+    rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
+    sidebar=tk.Frame(root,bg='#24313e',padx=12,pady=12); sidebar.pack(side='left',fill='y')
+    canvas=tk.Canvas(root,bg='#101820',highlightthickness=0); canvas.pack(side='right',fill='both',expand=True)
+    lang=tk.StringVar(value='RU')
+    status=tk.StringVar()
+    size=tk.StringVar(value='20')
+    labels={}
+    translations={
+        'demo':('Синтетика','Synthetic demo'), 'csv':('Импорт CSV','Import CSV'),
+        'open':('Открыть проект','Open project'), 'save':('Сохранить копию','Save copy'),
+        'estimate':('Рассчитать IDW','Compute IDW'), 'reset':('Сброс вида','Reset view'),
+        'size':('Размер сетки, м','Grid size, m')}
+    def msg(ru,en): return ru if lang.get()=='RU' else en
+    def draw(_=None):
+        canvas.delete('all')
+        w,h=max(canvas.winfo_width(),1),max(canvas.winfo_height(),1)
+        bounds=[(min(r[i] for r in rows),max(r[i] for r in rows)) for i in range(3)]
+        center=[(lo+hi)/2 for lo,hi in bounds]
+        scale=min(w,h)/max(10,*[(hi-lo)*1.6 for lo,hi in bounds])*zoom
+        def project(r):
+            x,y,z=[r[i]-center[i] for i in range(3)]
+            u=x*math.cos(a)-y*math.sin(a); v=x*math.sin(a)+y*math.cos(a)
+            return w/2+u*scale,h/2-(z*math.cos(b)-v*math.sin(b))*scale,v*math.cos(b)+z*math.sin(b)
+        for r in sorted(blocks,key=lambda r:project(r)[2]):
+            x,y,_=project(r)
+            color='#d3a33c' if r[3]>=1 else '#527c9c'
+            canvas.create_rectangle(x-4,y-4,x+4,y+4,outline=color)
+        for r in sorted(rows,key=lambda r:project(r)[2]):
+            x,y,_=project(r); color='#ffbf45' if r[3]>=3 else '#48d5ab' if r[3]>=1 else '#527c9c'
+            canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,outline='')
+        canvas.create_text(12,12,anchor='nw',fill='#e4edf5',text=msg('Au, г/т | Точечные оценки, не запасы','Au, g/t | Point estimates, not reserves'))
+        status.set(msg('Пробы: ','Samples: ')+str(len(rows))+msg(' | Узлы: ',' | Nodes: ')+str(len(blocks)))
+    def replace(new):
+        nonlocal rows,blocks
+        rows=new;blocks=[];draw()
+    def guarded(fn):
+        def run():
+            try: fn()
+            except (ValueError,OSError) as exc: messagebox.showerror('GEO BRAIN',str(exc),parent=root)
+        return run
+    def import_csv():
+        p=filedialog.askopenfilename(parent=root,filetypes=[('CSV','*.csv')])
+        if p:
+            if Path(p).stat().st_size>8*1024*1024: raise ValueError('CSV too large')
+            replace(read_csv(Path(p).read_text(encoding='utf-8-sig')))
+    def open_file():
+        p=filedialog.askopenfilename(parent=root,filetypes=[('GB point preview','*.json')])
+        if p: replace(load_project(p))
+    def save_file():
+        base=Path(os.environ.get('GEO_BRAIN_DATA_DIR',str(Path.home())))
+        p=filedialog.asksaveasfilename(parent=root,initialdir=str(base),defaultextension='.json')
+        if p: save_project(p,rows)
+    def calculate():
+        nonlocal blocks
+        blocks=estimates(rows,float(size.get()));draw()
+    def reset():
+        nonlocal a,b,zoom
+        a=.65;b=.4;zoom=1.;draw()
+    def press(e):
+        nonlocal drag
+        drag=(e.x,e.y)
+    def move(e):
+        nonlocal a,b,drag
+        if drag:
+            a+=(e.x-drag[0])*.009;b=max(-1.5,min(1.5,b+(e.y-drag[1])*.009));drag=(e.x,e.y);draw()
+    def release(_):
+        nonlocal drag
+        drag=None
+    def wheel(e):
+        nonlocal zoom
+        direction=1 if (getattr(e,'delta',0)>0 or getattr(e,'num',0)==4) else -1
+        zoom=max(.2,min(8,zoom*1.1**direction));draw()
+    def translate(_=None):
+        for key,widget in labels.items(): widget.config(text=msg(*translations[key]))
+        draw()
+    selector=ttk.Combobox(sidebar,textvariable=lang,values=['RU','EN'],state='readonly',width=7)
+    selector.pack();selector.bind('<<ComboboxSelected>>',translate)
+    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('open',open_file),('save',save_file),('reset',reset)]:
+        labels[key]=ttk.Button(sidebar,command=guarded(fn));labels[key].pack(fill='x',pady=4)
+    labels['size']=ttk.Label(sidebar);labels['size'].pack(pady=(15,2))
+    ttk.Entry(sidebar,textvariable=size,width=10).pack()
+    labels['estimate']=ttk.Button(sidebar,command=guarded(calculate));labels['estimate'].pack(fill='x',pady=6)
+    ttk.Label(sidebar,textvariable=status).pack(pady=8)
+    ttk.Label(sidebar,text='REAKTIV | Apache-2.0').pack(pady=8)
+    canvas.bind('<Configure>',draw);canvas.bind('<ButtonPress-1>',press);canvas.bind('<B1-Motion>',move);canvas.bind('<ButtonRelease-1>',release)
+    for event in ('<MouseWheel>','<Button-4>','<Button-5>'): canvas.bind(event,wheel)
+    translate()
+    if gui_smoke:
+        root.update();calculate();root.update()
+        if not canvas.find_all() or not blocks: raise RuntimeError('Empty desktop')
+        root.destroy();print('Desktop render smoke OK');return
+    root.mainloop()
+
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    mode=p.add_mutually_exclusive_group()
+    mode.add_argument('--self-test',action='store_true')
+    mode.add_argument('--gui-smoke',action='store_true')
+    args=p.parse_args()
+    if args.self_test: self_test()
+    else: desktop(args.gui_smoke)
