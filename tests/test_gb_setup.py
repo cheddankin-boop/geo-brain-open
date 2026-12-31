@@ -17,7 +17,7 @@ class SetupTests(unittest.TestCase):
         self.data=self.root/'projects';self.data.mkdir()
         (self.data/'project.json').write_bytes(b'original')
     def test_install(self):
-        self.assertEqual(install(self.payload,self.target,self.data),self.target/LAUNCHER)
+        self.assertEqual(install(self.payload,self.target,self.data).resolve(),(self.target/LAUNCHER).resolve())
         self.assertEqual(verify_release(self.target/'versions'/'0.1.0','0.1.0').read_bytes(),b'synthetic application')
         self.assertEqual((self.data/'project.json').read_bytes(),b'original')
     def test_refuse_overwrite(self):
