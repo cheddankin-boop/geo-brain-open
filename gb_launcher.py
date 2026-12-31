@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from gb_update_center import update_center
+
 from gb_update_apply import ReleaseStore, safe_parts, sha256, version_key
 
 ENTRY = 'GeoBrainApp.exe'
@@ -77,6 +79,7 @@ def launch(install_root, data_root, *, runner=subprocess.run, diagnostic=None):
         env = os.environ.copy()
         env['GEO_BRAIN_DATA_DIR'] = str(data_root)
         env['GEO_BRAIN_VERSION'] = version
+        env['GEO_BRAIN_MANAGED'] = '1'
         command = [str(entry)] + ([diagnostic] if diagnostic else [])
         return runner(command, cwd=str(entry.parent), env=env, shell=False, check=False).returncode
 
@@ -93,6 +96,7 @@ def main(argv=None):
     mode.add_argument('--rollback', action='store_true', help='Explicitly restore previous version')
     mode.add_argument('--app-self-test', action='store_true', help='Run verified active application numerical diagnostic')
     mode.add_argument('--app-gui-smoke', action='store_true', help='Run verified active application window diagnostic')
+    mode.add_argument('--update-center', action='store_true', help='Open update center without launching application')
     parser.add_argument('--version')
     parser.add_argument('--sha256')
     args = parser.parse_args(argv)
@@ -127,7 +131,12 @@ def main(argv=None):
             print('Verified release', version)
             return 0
         diagnostic = '--self-test' if args.app_self_test else '--gui-smoke' if args.app_gui_smoke else None
-        return launch(args.install_root, args.data_root, diagnostic=diagnostic)
+        if args.update_center:
+            if not update_center(ReleaseStore(args.install_root), verify_release): return 0
+        while True:
+            code = launch(args.install_root, args.data_root, diagnostic=diagnostic)
+            if code != 42 or diagnostic is not None: return code
+            if not update_center(ReleaseStore(args.install_root), verify_release): return 0
     except (ValueError, OSError, TypeError, KeyError) as exc:
         print('GEO BRAIN:', exc, file=sys.stderr)
         return 1

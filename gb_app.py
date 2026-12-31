@@ -107,6 +107,7 @@ def desktop(gui_smoke=False):
     root.geometry('1050x700')
     root.configure(bg='#17212b')
     rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
+    exit_code=0
     sidebar=tk.Frame(root,bg='#24313e',padx=12,pady=12); sidebar.pack(side='left',fill='y')
     canvas=tk.Canvas(root,bg='#101820',highlightthickness=0); canvas.pack(side='right',fill='both',expand=True)
     lang=tk.StringVar(value='RU')
@@ -117,7 +118,8 @@ def desktop(gui_smoke=False):
         'demo':('Синтетика','Synthetic demo'), 'csv':('Импорт CSV','Import CSV'),
         'open':('Открыть проект','Open project'), 'save':('Сохранить копию','Save copy'),
         'estimate':('Рассчитать IDW','Compute IDW'), 'reset':('Сброс вида','Reset view'),
-        'size':('Размер сетки, м','Grid size, m')}
+        'size':('Размер сетки, м','Grid size, m'),
+        'updates':('Проверить обновления','Check for updates')}
     def msg(ru,en): return ru if lang.get()=='RU' else en
     def draw(_=None):
         canvas.delete('all')
@@ -158,6 +160,10 @@ def desktop(gui_smoke=False):
         base=Path(os.environ.get('GEO_BRAIN_DATA_DIR',str(Path.home())))
         p=filedialog.asksaveasfilename(parent=root,initialdir=str(base),defaultextension='.json')
         if p: save_project(p,rows)
+    def request_updates():
+        nonlocal exit_code
+        if messagebox.askyesno('GEO BRAIN', msg('Приложение закроется. Несохранённые данные и расчёты будут потеряны. Продолжить?', 'The application will close. Unsaved data and calculations will be lost. Continue?'),parent=root):
+            exit_code=42; root.destroy()
     def calculate():
         nonlocal blocks
         blocks=estimates(rows,float(size.get()));draw()
@@ -188,6 +194,9 @@ def desktop(gui_smoke=False):
     labels['size']=ttk.Label(sidebar);labels['size'].pack(pady=(15,2))
     ttk.Entry(sidebar,textvariable=size,width=10).pack()
     labels['estimate']=ttk.Button(sidebar,command=guarded(calculate));labels['estimate'].pack(fill='x',pady=6)
+    labels['updates']=ttk.Button(sidebar,command=request_updates)
+    labels['updates'].pack(fill='x',pady=6)
+    if os.environ.get('GEO_BRAIN_MANAGED')!='1': labels['updates'].config(state='disabled')
     ttk.Label(sidebar,textvariable=status).pack(pady=8)
     ttk.Label(sidebar,text='REAKTIV | Apache-2.0').pack(pady=8)
     canvas.bind('<Configure>',draw);canvas.bind('<ButtonPress-1>',press);canvas.bind('<B1-Motion>',move);canvas.bind('<ButtonRelease-1>',release)
@@ -198,6 +207,7 @@ def desktop(gui_smoke=False):
         if not canvas.find_all() or not blocks: raise RuntimeError('Empty desktop')
         root.destroy();print('Desktop render smoke OK');return
     root.mainloop()
+    return exit_code
 
 
 if __name__=='__main__':
@@ -207,4 +217,4 @@ if __name__=='__main__':
     mode.add_argument('--gui-smoke',action='store_true')
     args=p.parse_args()
     if args.self_test: self_test()
-    else: desktop(args.gui_smoke)
+    else: raise SystemExit(desktop(args.gui_smoke) or 0)

@@ -1,0 +1,5 @@
+# Explicit update center
+
+The application requests the center through a dedicated exit code after a warning about unsaved data. The launcher releases the application lock first. No network request until the user clicks Check. A second explicit confirmation starts download and activation. Accepts a stable GitHub release vMAJOR.MINOR.PATCH with an uploaded asset named geo-brain-open-VERSION-windows-x64.zip and a SHA-256 digest in release metadata. Metadata redirects rejected; downloads may redirect only to GitHub HTTPS release asset hosts. No project data or credentials are passed. Archive verified again during staging.
+
+This is a development channel, not an authenticated publisher signature scheme. No production update asset yet. Tests use synthetic mocked network responses, not a live release. Return to application via launcher. No auto-check or automatic background download.
