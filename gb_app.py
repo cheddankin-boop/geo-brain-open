@@ -170,7 +170,7 @@ def desktop(gui_smoke=False):
     def guarded(fn):
         def run():
             try: fn()
-            except (ValueError,OSError) as exc: messagebox.showerror('GEO BRAIN',str(exc),parent=root)
+            except (ValueError,OSError,csv.Error) as exc: messagebox.showerror('GEO BRAIN',str(exc),parent=root)
         return run
     def import_csv():
         p=filedialog.askopenfilename(parent=root,filetypes=[('CSV','*.csv')])
@@ -240,7 +240,19 @@ def desktop(gui_smoke=False):
     if gui_smoke:
         root.update();calculate();root.update()
         if not canvas.find_all() or not blocks: raise RuntimeError('Empty desktop')
-        root.destroy();print('Desktop render smoke OK');return
+        fusion=FusionProject.from_csv('sample_id,kind,au,ag\n001,core,0,2\n002,core,<0.2,3\n001,channel,4,\nP,core,5,6\n','sample_id,kind,x,y,z\n001,core,0,0,0\n002,core,10,0,0\n001,channel,20,0,0\n')
+        select_fusion();calculate();root.update()
+        if rows!=[(0,0,0,0)] or blocks[0][3]!=0: raise RuntimeError('Core Au mismatch')
+        element.set('Ag');select_fusion();calculate();root.update()
+        if len(rows)!=2 or not blocks: raise RuntimeError('Core Ag mismatch')
+        sample_kind.set('channel');select_fusion();root.update()
+        if rows or blocks: raise RuntimeError('Missing channel Ag leaked into model')
+        element.set('Au');select_fusion();calculate();root.update()
+        if rows!=[(20,0,0,4)] or blocks[0][3]!=4: raise RuntimeError('Channel Au mismatch')
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'fusion.json';save_fusion(path,fusion)
+            if load_fusion(path)!=fusion: raise RuntimeError('Fusion roundtrip mismatch')
+        root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');return
     root.mainloop()
     return exit_code
 
