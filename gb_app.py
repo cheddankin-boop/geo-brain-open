@@ -7,7 +7,8 @@ import math
 import os
 import tempfile
 from pathlib import Path
-from gb_data_fusion import FusionProject, read_text, save_fusion, load_fusion, is_fusion
+from gb_data_fusion import FusionProject, read_text, save_fusion, load_fusion
+from gb_drill import DrillBundle, save_drill, load_drill, project_schema
 
 MAX_POINTS = 20000
 MAX_WORK = 2000000
@@ -109,7 +110,7 @@ def desktop(gui_smoke=False):
     root.configure(bg='#17212b')
     rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
     exit_code=0
-    fusion=None
+    fusion=None; drill_bundle=None
     sample_kind=tk.StringVar(value='core')
     element=tk.StringVar(value='Au')
     fusion_status=tk.StringVar(value='')
@@ -125,7 +126,8 @@ def desktop(gui_smoke=False):
         'estimate':('Рассчитать IDW','Compute IDW'), 'reset':('Сброс вида','Reset view'),
         'size':('Размер сетки, м','Grid size, m'),
         'updates':('Проверить обновления','Check for updates'),
-        'fusion':('Объединить базы CSV','Join assay + spatial CSV')}
+        'fusion':('Объединить базы CSV','Join assay + spatial CSV'),
+        'drill':('Импорт скважин','Import drillholes')}
     def msg(ru,en): return ru if lang.get()=='RU' else en
     def draw(_=None):
         canvas.delete('all')
@@ -150,8 +152,8 @@ def desktop(gui_smoke=False):
         canvas.create_text(12,12,anchor='nw',fill='#e4edf5',text=element.get()+msg(', г/т | Точечные оценки, не запасы',', g/t | Point estimates, not reserves'))
         status.set(msg('Пробы: ','Samples: ')+str(len(rows))+msg(' | Узлы: ',' | Nodes: ')+str(len(blocks)))
     def replace(new):
-        nonlocal rows,blocks,fusion
-        fusion=None; element.set('Au'); fusion_status.set(''); rows=new;blocks=[];draw()
+        nonlocal rows,blocks,fusion,drill_bundle
+        drill_bundle=None; fusion=None; element.set('Au'); fusion_status.set(''); rows=new;blocks=[];draw()
     def select_fusion(_=None):
         nonlocal rows,blocks
         if fusion is None:
@@ -161,12 +163,26 @@ def desktop(gui_smoke=False):
         fusion_status.set(msg('Привязано / всего: ','Linked / total: ')+str(counts['linked'])+'/'+str(len(fusion.assays))+'\n'+msg('Без привязки / конфликт: ','Unlinked / conflict: ')+str(counts['unlinked'])+' / '+str(counts['conflict']))
         draw()
     def join_files():
-        nonlocal fusion
+        nonlocal fusion,drill_bundle
         p=filedialog.askopenfilename(parent=root,title=msg('Анализы','Assays'),filetypes=[('CSV','*.csv')])
         if not p:return
         q=filedialog.askopenfilename(parent=root,title=msg('Координаты','Spatial data'),filetypes=[('CSV','*.csv')])
         if not q:return
-        fusion=FusionProject.from_csv(read_text(p),read_text(q));select_fusion()
+        fusion=FusionProject.from_csv(read_text(p),read_text(q));drill_bundle=None;select_fusion()
+    def import_drill():
+        nonlocal drill_bundle,fusion
+        texts=[]
+        for ru,en in [('Анализы','Assays'),('Устья','Collars'),('Инклинометрия','Survey'),('Интервалы проб','Sample intervals'),('Литология','Lithology'),('Тектоника FZ','Fault logs')]:
+            p=filedialog.askopenfilename(parent=root,title=msg(ru,en),filetypes=[('CSV','*.csv')])
+            if not p:return
+            texts.append(read_text(p))
+        channel=None
+        if messagebox.askyesno('GEO BRAIN',msg('Добавить координаты борозд и горстей?','Add channel and grab coordinates?'),parent=root):
+            p=filedialog.askopenfilename(parent=root,filetypes=[('CSV','*.csv')])
+            if not p:return
+            channel=read_text(p)
+        bundle=DrillBundle(*texts,channel_spatial=channel)
+        drill_bundle=bundle;fusion=bundle.fusion;sample_kind.set('core');select_fusion()
     def guarded(fn):
         def run():
             try: fn()
@@ -178,17 +194,21 @@ def desktop(gui_smoke=False):
             if Path(p).stat().st_size>8*1024*1024: raise ValueError('CSV too large')
             replace(read_csv(Path(p).read_text(encoding='utf-8-sig')))
     def open_file():
-        p=filedialog.askopenfilename(parent=root,filetypes=[('GB point preview','*.json')])
+        nonlocal fusion,drill_bundle
+        p=filedialog.askopenfilename(parent=root,filetypes=[('GEO BRAIN project','*.json')])
         if p:
-            if is_fusion(p):
-                nonlocal fusion
-                fusion=load_fusion(p);select_fusion()
+            schema=project_schema(p)
+            if schema=='gb-drill-1':
+                bundle=load_drill(p);drill_bundle=bundle;fusion=bundle.fusion;select_fusion()
+            elif schema=='gb-fusion-1':
+                fusion=load_fusion(p);drill_bundle=None;select_fusion()
             else: replace(load_project(p))
     def save_file():
         base=Path(os.environ.get('GEO_BRAIN_DATA_DIR',str(Path.home())))
         p=filedialog.asksaveasfilename(parent=root,initialdir=str(base),defaultextension='.json')
         if p:
-            if fusion is not None: save_fusion(p,fusion)
+            if drill_bundle is not None: save_drill(p,drill_bundle)
+            elif fusion is not None: save_fusion(p,fusion)
             else: save_project(p,rows)
     def request_updates():
         nonlocal exit_code
@@ -220,7 +240,7 @@ def desktop(gui_smoke=False):
         draw()
     selector=ttk.Combobox(sidebar,textvariable=lang,values=['RU','EN'],state='readonly',width=7)
     selector.pack();selector.bind('<<ComboboxSelected>>',translate)
-    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('open',open_file),('save',save_file),('reset',reset)]:
+    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('drill',import_drill),('open',open_file),('save',save_file),('reset',reset)]:
         labels[key]=ttk.Button(sidebar,command=guarded(fn));labels[key].pack(fill='x',pady=4)
     for variable,values in [(sample_kind,['core','channel']),(element,['Au','Ag'])]:
         choice=ttk.Combobox(sidebar,textvariable=variable,values=values,state='readonly',width=10)
@@ -252,7 +272,13 @@ def desktop(gui_smoke=False):
         with tempfile.TemporaryDirectory() as d:
             path=Path(d)/'fusion.json';save_fusion(path,fusion)
             if load_fusion(path)!=fusion: raise RuntimeError('Fusion roundtrip mismatch')
-        root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');return
+        drill_bundle=DrillBundle('sample_id,kind,au,ag\nA,core,2,3\n','hole_id,x,y,z\nH,0,0,0\n','hole_id,md,azimuth,dip\nH,0,0,-90\nH,20,0,-90\n','sample_id,hole_id,from,to\nA,H,0,10\n','hole_id,from,to,lithology\nH,0,10,sandstone\n','hole_id,from,to,state\nH,0,3,fz\n')
+        fusion=drill_bundle.fusion;sample_kind.set('core');element.set('Au');select_fusion();calculate();root.update()
+        if len(rows)!=1 or abs(rows[0][2]+5)>1e-8 or blocks[0][3]!=2:raise RuntimeError('Drill midpoint view mismatch')
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/'drill.json';save_drill(path,drill_bundle)
+            if load_drill(path).data()!=drill_bundle.data():raise RuntimeError('Drill bundle roundtrip mismatch')
+        root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');print('Drill view smoke OK');return
     root.mainloop()
     return exit_code
 

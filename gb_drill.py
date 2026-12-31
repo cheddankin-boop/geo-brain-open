@@ -3,6 +3,10 @@ import bisect
 import csv
 import io
 import math
+import json
+import os
+import tempfile
+from pathlib import Path
 from collections import defaultdict, Counter
 from dataclasses import dataclass
 from gb_data_fusion import records, key, FusionProject
@@ -138,3 +142,37 @@ class DrillProject:
                 w.writerow(row)
             generated+=out.getvalue()
         return FusionProject.from_csv(assays,generated)
+
+class DrillBundle:
+    """Original input tables are preserved, not just calculated midpoints."""
+    def __init__(self,assays,collars,surveys,samples,lithology,faults,channel_spatial=None):
+        self.assays=assays;self.channel_spatial=channel_spatial
+        self.drill=DrillProject(collars,surveys,samples,lithology,faults)
+        self.fusion=self.drill.fuse(assays,channel_spatial)
+    def data(self):
+        return {'schema':'gb-drill-1','assays':self.assays,'tables':list(self.drill.sources),'channel_spatial':self.channel_spatial}
+
+def save_drill(path,bundle):
+    path=Path(path);encoded=json.dumps(bundle.data(),ensure_ascii=False).encode('utf-8')
+    if len(encoded)>64*1024**2:raise ValueError('Drill project too large')
+    with tempfile.TemporaryDirectory(dir=path.parent,prefix='.gb-drill-') as tmp:
+        staged=Path(tmp)/'project'
+        with staged.open('wb') as f:
+            f.write(encoded);f.flush();os.fsync(f.fileno())
+        os.link(staged,path)
+
+def project_schema(path):
+    path=Path(path)
+    if path.stat().st_size>64*1024**2:raise ValueError('Project too large')
+    data=json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(data,dict):raise ValueError('Invalid project')
+    return data.get('schema')
+
+def load_drill(path):
+    if project_schema(path)!='gb-drill-1':raise ValueError('Invalid drill project schema')
+    data=json.loads(Path(path).read_text(encoding='utf-8'))
+    if set(data)!={'schema','assays','tables','channel_spatial'} or not isinstance(data['tables'],list) or len(data['tables'])!=5:
+        raise ValueError('Invalid drill project tables')
+    if not all(isinstance(s,str) for s in [data['assays'],*data['tables']]) or data['channel_spatial'] is not None and not isinstance(data['channel_spatial'],str):
+        raise ValueError('Invalid drill project source types')
+    return DrillBundle(data['assays'],*data['tables'],channel_spatial=data['channel_spatial'])
