@@ -60,7 +60,9 @@ def disjoint(a, b):
         raise ValueError('Projects and installation must be separate')
 
 
-def launch(install_root, data_root, *, runner=subprocess.run):
+def launch(install_root, data_root, *, runner=subprocess.run, diagnostic=None):
+    if diagnostic not in (None, '--self-test', '--gui-smoke'):
+        raise ValueError('Unsupported diagnostic mode')
     install_root, data_root = Path(install_root).resolve(), Path(data_root).resolve()
     disjoint(install_root, data_root)
     store = ReleaseStore(install_root)
@@ -75,7 +77,8 @@ def launch(install_root, data_root, *, runner=subprocess.run):
         env = os.environ.copy()
         env['GEO_BRAIN_DATA_DIR'] = str(data_root)
         env['GEO_BRAIN_VERSION'] = version
-        return runner([str(entry)], cwd=str(entry.parent), env=env, shell=False, check=False).returncode
+        command = [str(entry)] + ([diagnostic] if diagnostic else [])
+        return runner(command, cwd=str(entry.parent), env=env, shell=False, check=False).returncode
 
 
 def main(argv=None):
@@ -88,6 +91,8 @@ def main(argv=None):
     mode.add_argument('--check', action='store_true', help='Verify active release without launching')
     mode.add_argument('--apply-local', type=Path, metavar='ZIP', help='Explicitly stage a trusted local release')
     mode.add_argument('--rollback', action='store_true', help='Explicitly restore previous version')
+    mode.add_argument('--app-self-test', action='store_true', help='Run verified active application numerical diagnostic')
+    mode.add_argument('--app-gui-smoke', action='store_true', help='Run verified active application window diagnostic')
     parser.add_argument('--version')
     parser.add_argument('--sha256')
     args = parser.parse_args(argv)
@@ -121,7 +126,8 @@ def main(argv=None):
                 verify_release(store.versions / version, version)
             print('Verified release', version)
             return 0
-        return launch(args.install_root, args.data_root)
+        diagnostic = '--self-test' if args.app_self_test else '--gui-smoke' if args.app_gui_smoke else None
+        return launch(args.install_root, args.data_root, diagnostic=diagnostic)
     except (ValueError, OSError, TypeError, KeyError) as exc:
         print('GEO BRAIN:', exc, file=sys.stderr)
         return 1

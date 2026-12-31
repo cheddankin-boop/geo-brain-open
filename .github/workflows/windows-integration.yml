@@ -1,0 +1,26 @@
+name: Integrated Windows development build
+on:
+  push:
+    paths: ['gb_*.py', 'smoke_windows_integration.py', 'tests/test_launcher_diagnostic.py', '.github/workflows/windows-integration.yml']
+  pull_request:
+    paths: ['gb_*.py', 'smoke_windows_integration.py', 'tests/test_launcher_diagnostic.py', '.github/workflows/windows-integration.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: python -m pip install PyInstaller==6.11.1
+      - run: python -m PyInstaller --clean --noconfirm --onefile --name GeoBrainLauncher gb_launcher.py
+      - run: python -m PyInstaller --clean --noconfirm --onefile --name GeoBrainApp gb_app.py
+      - name: Test full local update cycle with actual compiled binaries
+        run: python smoke_windows_integration.py dist/GeoBrainLauncher.exe dist/GeoBrainApp.exe
+      - name: Report binary hashes
+        run: Get-FileHash dist/GeoBrainLauncher.exe,dist/GeoBrainApp.exe -Algorithm SHA256
