@@ -7,6 +7,7 @@ import math
 import os
 import tempfile
 from pathlib import Path
+from gb_data_fusion import FusionProject, read_text, save_fusion, load_fusion, is_fusion
 
 MAX_POINTS = 20000
 MAX_WORK = 2000000
@@ -108,6 +109,10 @@ def desktop(gui_smoke=False):
     root.configure(bg='#17212b')
     rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
     exit_code=0
+    fusion=None
+    sample_kind=tk.StringVar(value='core')
+    element=tk.StringVar(value='Au')
+    fusion_status=tk.StringVar(value='')
     sidebar=tk.Frame(root,bg='#24313e',padx=12,pady=12); sidebar.pack(side='left',fill='y')
     canvas=tk.Canvas(root,bg='#101820',highlightthickness=0); canvas.pack(side='right',fill='both',expand=True)
     lang=tk.StringVar(value='RU')
@@ -119,11 +124,15 @@ def desktop(gui_smoke=False):
         'open':('Открыть проект','Open project'), 'save':('Сохранить копию','Save copy'),
         'estimate':('Рассчитать IDW','Compute IDW'), 'reset':('Сброс вида','Reset view'),
         'size':('Размер сетки, м','Grid size, m'),
-        'updates':('Проверить обновления','Check for updates')}
+        'updates':('Проверить обновления','Check for updates'),
+        'fusion':('Объединить базы CSV','Join assay + spatial CSV')}
     def msg(ru,en): return ru if lang.get()=='RU' else en
     def draw(_=None):
         canvas.delete('all')
         w,h=max(canvas.winfo_width(),1),max(canvas.winfo_height(),1)
+        if not rows:
+            canvas.create_text(w/2,h/2,fill='#e4edf5',text=msg('Нет измеренных привязанных проб','No linked measured samples'))
+            status.set('0');return
         bounds=[(min(r[i] for r in rows),max(r[i] for r in rows)) for i in range(3)]
         center=[(lo+hi)/2 for lo,hi in bounds]
         scale=min(w,h)/max(10,*[(hi-lo)*1.6 for lo,hi in bounds])*zoom
@@ -138,11 +147,26 @@ def desktop(gui_smoke=False):
         for r in sorted(rows,key=lambda r:project(r)[2]):
             x,y,_=project(r); color='#ffbf45' if r[3]>=3 else '#48d5ab' if r[3]>=1 else '#527c9c'
             canvas.create_oval(x-2,y-2,x+2,y+2,fill=color,outline='')
-        canvas.create_text(12,12,anchor='nw',fill='#e4edf5',text=msg('Au, г/т | Точечные оценки, не запасы','Au, g/t | Point estimates, not reserves'))
+        canvas.create_text(12,12,anchor='nw',fill='#e4edf5',text=element.get()+msg(', г/т | Точечные оценки, не запасы',', g/t | Point estimates, not reserves'))
         status.set(msg('Пробы: ','Samples: ')+str(len(rows))+msg(' | Узлы: ',' | Nodes: ')+str(len(blocks)))
     def replace(new):
+        nonlocal rows,blocks,fusion
+        fusion=None; element.set('Au'); fusion_status.set(''); rows=new;blocks=[];draw()
+    def select_fusion(_=None):
         nonlocal rows,blocks
-        rows=new;blocks=[];draw()
+        if fusion is None:
+            element.set('Au'); return
+        rows=fusion.points(sample_kind.get(),element.get());blocks=[]
+        counts=fusion.counts()
+        fusion_status.set(msg('Привязано / всего: ','Linked / total: ')+str(counts['linked'])+'/'+str(len(fusion.assays))+'\n'+msg('Без привязки / конфликт: ','Unlinked / conflict: ')+str(counts['unlinked'])+' / '+str(counts['conflict']))
+        draw()
+    def join_files():
+        nonlocal fusion
+        p=filedialog.askopenfilename(parent=root,title=msg('Анализы','Assays'),filetypes=[('CSV','*.csv')])
+        if not p:return
+        q=filedialog.askopenfilename(parent=root,title=msg('Координаты','Spatial data'),filetypes=[('CSV','*.csv')])
+        if not q:return
+        fusion=FusionProject.from_csv(read_text(p),read_text(q));select_fusion()
     def guarded(fn):
         def run():
             try: fn()
@@ -155,17 +179,24 @@ def desktop(gui_smoke=False):
             replace(read_csv(Path(p).read_text(encoding='utf-8-sig')))
     def open_file():
         p=filedialog.askopenfilename(parent=root,filetypes=[('GB point preview','*.json')])
-        if p: replace(load_project(p))
+        if p:
+            if is_fusion(p):
+                nonlocal fusion
+                fusion=load_fusion(p);select_fusion()
+            else: replace(load_project(p))
     def save_file():
         base=Path(os.environ.get('GEO_BRAIN_DATA_DIR',str(Path.home())))
         p=filedialog.asksaveasfilename(parent=root,initialdir=str(base),defaultextension='.json')
-        if p: save_project(p,rows)
+        if p:
+            if fusion is not None: save_fusion(p,fusion)
+            else: save_project(p,rows)
     def request_updates():
         nonlocal exit_code
         if messagebox.askyesno('GEO BRAIN', msg('Приложение закроется. Несохранённые данные и расчёты будут потеряны. Продолжить?', 'The application will close. Unsaved data and calculations will be lost. Continue?'),parent=root):
             exit_code=42; root.destroy()
     def calculate():
         nonlocal blocks
+        if not rows: raise ValueError('No measured linked samples for this selection')
         blocks=estimates(rows,float(size.get()));draw()
     def reset():
         nonlocal a,b,zoom
@@ -189,8 +220,12 @@ def desktop(gui_smoke=False):
         draw()
     selector=ttk.Combobox(sidebar,textvariable=lang,values=['RU','EN'],state='readonly',width=7)
     selector.pack();selector.bind('<<ComboboxSelected>>',translate)
-    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('open',open_file),('save',save_file),('reset',reset)]:
+    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('open',open_file),('save',save_file),('reset',reset)]:
         labels[key]=ttk.Button(sidebar,command=guarded(fn));labels[key].pack(fill='x',pady=4)
+    for variable,values in [(sample_kind,['core','channel']),(element,['Au','Ag'])]:
+        choice=ttk.Combobox(sidebar,textvariable=variable,values=values,state='readonly',width=10)
+        choice.pack(pady=3);choice.bind('<<ComboboxSelected>>',select_fusion)
+    ttk.Label(sidebar,textvariable=fusion_status,wraplength=230).pack(pady=3)
     labels['size']=ttk.Label(sidebar);labels['size'].pack(pady=(15,2))
     ttk.Entry(sidebar,textvariable=size,width=10).pack()
     labels['estimate']=ttk.Button(sidebar,command=guarded(calculate));labels['estimate'].pack(fill='x',pady=6)
