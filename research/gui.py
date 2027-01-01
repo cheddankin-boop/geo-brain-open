@@ -2,11 +2,13 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 from research.demo import export_demo
+from research.synthetic import samples
+from research.validation import validate_section
 
 def main():
     root = tk.Tk()
     root.title("GEO BRAIN Open — Research Demo")
-    root.geometry("560x330")
+    root.geometry("600x410")
     root.minsize(480, 300)
     frame = ttk.Frame(root, padding=24)
     frame.pack(fill="both", expand=True)
@@ -37,7 +39,18 @@ def main():
             messagebox.showerror("Export failed", str(exc), parent=root)
             return
         status.set(f"Exported {count} synthetic samples")
-    ttk.Button(frame, text="Export synthetic CSV", command=save).pack(anchor="w", pady=18)
+    def validate():
+        try:
+            s, step = int(seed.get()), int(spacing.get())
+            if step not in (6, 8, 10):
+                raise ValueError("Invalid spacing")
+            result = validate_section(samples(seed=s, spacing=step))
+        except ValueError as exc:
+            messagebox.showerror("Validation failed", str(exc), parent=root)
+            return
+        status.set(f"Held-out drillholes: {result['drillholes']} | Samples: {result['samples']}\nMAE: {result['mae']:.3f} | RMSE: {result['rmse']:.3f} | Bias: {result['bias']:.3f} g/t")
+    ttk.Button(frame, text="Export synthetic CSV", command=save).pack(anchor="w", pady=(18, 6))
+    ttk.Button(frame, text="Run drillhole validation", command=validate).pack(anchor="w", pady=(0, 12))
     ttk.Label(frame, textvariable=status, wraplength=460).pack(anchor="w")
     root.mainloop()
 
