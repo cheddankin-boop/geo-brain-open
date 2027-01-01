@@ -1,0 +1,39 @@
+name: Windows portable demonstration
+on:
+  push:
+    paths: ['gb_*.py', '.github/workflows/portable.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -v
+      - run: python -m pip install PyInstaller==6.11.1
+      - run: python -m PyInstaller --clean --noconfirm --onefile --name GeoBrainApp gb_app.py
+      - name: Stage portable demo
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory portable
+          Copy-Item dist/GeoBrainApp.exe portable/
+          Copy-Item LICENSE portable/
+          Copy-Item docs/portable-demo.md portable/README.md
+          $env:GEO_BRAIN_DATA_DIR = (New-Item -ItemType Directory portable/projects).FullName
+          & portable/GeoBrainApp.exe --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & portable/GeoBrainApp.exe --gui-smoke
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive -Path portable/* -DestinationPath GeoBrainPortable.zip
+          (Get-FileHash GeoBrainPortable.zip -Algorithm SHA256).Hash.ToLower() | Set-Content SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GEO-BRAIN-Portable-development
+          path: |
+            GeoBrainPortable.zip
+            SHA256.txt
+          if-no-files-found: error

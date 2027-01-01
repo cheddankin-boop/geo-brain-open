@@ -1,0 +1,5 @@
+# Offline first-install development setup
+
+The Windows workflow bundles a reviewed launcher and application into GeoBrainSetup.exe. By default, installation is per-user under LocalAppData/Programs/GEO BRAIN Open with a bilingual confirmation prompt. No administrator elevation, no network requests, no automatic app launch, and no public release. The explicit quiet mode is for tests. The installer refuses an existing installation, validates embedded checksums, and stages before renaming the application directory. Projects are kept separately at the default data path (LocalAppData/GEO BRAIN/data); no data is copied by setup. A custom data path must be passed explicitly to the launcher. The setup smoke test runs the compiled app via its installed launcher, tests refusal to reinstall and checks preservation of a synthetic project.
+
+Not yet implemented: publisher signature, Start menu and desktop shortcuts, uninstall registration, online updater UI, portable bundle and consumer Windows 10/11 tests. Embedded checksums detect corruption, not publisher identity. Development builds are not published as public downloads.

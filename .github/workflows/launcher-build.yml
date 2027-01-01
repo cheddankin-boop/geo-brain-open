@@ -1,0 +1,28 @@
+name: Windows launcher build
+on:
+  push:
+    paths: ['gb_*.py', 'smoke_launcher.py', '.github/workflows/launcher-build.yml']
+  pull_request:
+    paths: ['gb_*.py', 'smoke_launcher.py', '.github/workflows/launcher-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  launcher:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Source smoke test
+        run: python smoke_launcher.py python gb_launcher.py
+      - name: Install build dependency
+        run: python -m pip install PyInstaller==6.11.1
+      - name: Build development launcher (not the application)
+        run: python -m PyInstaller --clean --noconfirm --onefile --name GeoBrainLauncher gb_launcher.py
+      - name: Exercise frozen launcher with synthetic fixtures
+        run: python smoke_launcher.py dist/GeoBrainLauncher.exe
+      - name: Report launcher checksum
+        run: Get-FileHash dist/GeoBrainLauncher.exe -Algorithm SHA256
