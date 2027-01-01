@@ -9,6 +9,8 @@ import tempfile
 from pathlib import Path
 from gb_data_fusion import FusionProject, read_text, save_fusion, load_fusion
 from gb_drill import DrillBundle, save_drill, load_drill, project_schema
+from gb_obj import read_obj, write_obj
+from gb_mesh_view import mesh_edges
 from gb_scene import drill_segments, clip_segment, inside, blend, layer_color
 
 MAX_POINTS = 20000
@@ -112,8 +114,9 @@ def desktop(gui_smoke=False):
     rows=demo(); blocks=[]; a=.65; b=.4; zoom=1.; drag=None
     exit_code=0
     fusion=None; drill_bundle=None
-    scene_owner=None; scene=()
-    layers={name:tk.BooleanVar(value=True) for name in ('samples','blocks','trajectory','lithology','fault')}
+    scene_owner=None; scene=(); mesh=None; edges=()
+    mesh_opacity=tk.DoubleVar(value=.8)
+    layers={name:tk.BooleanVar(value=True) for name in ('samples','blocks','trajectory','lithology','fault','mesh')}
     section_axis=tk.StringVar(value='All'); section_center=tk.StringVar(value='0'); section_width=tk.StringVar(value='20')
     section=None; opacity=tk.DoubleVar(value=1.0)
     sample_kind=tk.StringVar(value='core')
@@ -133,7 +136,8 @@ def desktop(gui_smoke=False):
         'updates':('Проверить обновления','Check for updates'),
         'fusion':('Объединить базы CSV','Join assay + spatial CSV'),
         'drill':('Импорт скважин','Import drillholes'),
-        'layers':('Слои и разрезы','Layers and sections')}
+        'layers':('Слои и разрезы','Layers and sections'),
+        'mesh':('Каркас OBJ','OBJ mesh')}
     def msg(ru,en): return ru if lang.get()=='RU' else en
     def draw(_=None):
         nonlocal scene_owner,scene
@@ -144,6 +148,7 @@ def desktop(gui_smoke=False):
             scene_owner=drill_bundle
         extent=[r[:3] for r in rows]+[r[:3] for r in blocks]
         extent.extend(p for s in scene for p in (s.a,s.b))
+        if mesh is not None:extent.extend(mesh[0])
         if not extent:
             canvas.create_text(w/2,h/2,fill='#e4edf5',text=msg('Нет измеренных привязанных проб','No linked measured samples'))
             status.set('0');return
@@ -154,6 +159,12 @@ def desktop(gui_smoke=False):
             x,y,z=[r[i]-center[i] for i in range(3)]
             u=x*math.cos(a)-y*math.sin(a); v=x*math.sin(a)+y*math.cos(a)
             return w/2+u*scale,h/2-(z*math.cos(b)-v*math.sin(b))*scale,v*math.cos(b)+z*math.sin(b)
+        if layers['mesh'].get():
+            for u,v in edges:
+                clipped=clip_segment(u,v,section)
+                if clipped is not None:
+                    p,q=map(project,clipped)
+                    canvas.create_line(p[0],p[1],q[0],q[1],fill=blend('#8ac8ef','#101820',mesh_opacity.get()),tags=('mesh',))
         visible=[]
         for s in scene:
             if not layers[s.layer].get():continue
@@ -243,11 +254,40 @@ def desktop(gui_smoke=False):
             if drill_bundle is not None: save_drill(p,drill_bundle)
             elif fusion is not None: save_fusion(p,fusion)
             else: save_project(p,rows)
+    def mesh_dialog():
+        nonlocal mesh,edges
+        dialog=tk.Toplevel(root);dialog.title(msg('Каркас OBJ','OBJ mesh'));dialog.transient(root)
+        panel=ttk.Frame(dialog,padding=12);panel.pack()
+        info=tk.StringVar()
+        def refresh():
+            info.set(msg('Вершины / грани: ','Vertices / faces: ')+ (f'{len(mesh[0])} / {len(mesh[1])}' if mesh else '0 / 0'))
+            draw()
+        def load():
+            nonlocal mesh,edges
+            p=filedialog.askopenfilename(parent=dialog,filetypes=[('OBJ','*.obj')])
+            if p:
+                candidate=read_obj(read_text(p));candidate_edges=mesh_edges(candidate)
+                mesh,edges=candidate,candidate_edges;refresh()
+        def export():
+            if mesh is None:raise ValueError('No mesh loaded')
+            p=filedialog.asksaveasfilename(parent=dialog,defaultextension='.obj')
+            if p:
+                with Path(p).open('x',encoding='utf-8') as f:f.write(write_obj(mesh))
+        def clear():
+            nonlocal mesh,edges
+            mesh=None;edges=();refresh()
+        for ru,en,fn in [('Импорт','Import',load),('Экспорт новой копии','Export new copy',export),('Удалить из вида','Remove overlay',clear)]:
+            ttk.Button(panel,text=msg(ru,en),command=guarded(fn)).pack(fill='x')
+        ttk.Label(panel,textvariable=info).pack()
+        ttk.Label(panel,text=msg('Яркость каркаса','Mesh brightness')).pack()
+        ttk.Scale(panel,from_=0,to=1,variable=mesh_opacity,command=lambda _:draw()).pack(fill='x')
+        ttk.Label(panel,text=msg('Временный слой, не сохраняется в проекте','Temporary overlay, not saved in project')).pack()
+        refresh()
     def layer_dialog():
         nonlocal section
         dialog=tk.Toplevel(root);dialog.title(msg('Слои и разрезы','Layers and sections'));dialog.transient(root)
         panel=ttk.Frame(dialog,padding=14);panel.pack(fill='both',expand=True)
-        for name,ru,en in [('trajectory','Траектории','Trajectories'),('lithology','Литология','Lithology'),('fault','FZ и статус описания','FZ and log status'),('samples','Пробы','Samples'),('blocks','Узлы IDW','IDW nodes')]:
+        for name,ru,en in [('trajectory','Траектории','Trajectories'),('lithology','Литология','Lithology'),('fault','FZ и статус описания','FZ and log status'),('samples','Пробы','Samples'),('blocks','Узлы IDW','IDW nodes'),('mesh','Каркас OBJ','OBJ mesh')]:
             ttk.Checkbutton(panel,text=msg(ru,en),variable=layers[name],command=draw).pack(anchor='w')
         ttk.Label(panel,text=msg('Яркость слоёв (имитация прозрачности)','Layer brightness (opacity approximation)')).pack(anchor='w',pady=(10,0))
         ttk.Scale(panel,from_=0,to=1,variable=opacity,command=lambda _:draw()).pack(fill='x')
@@ -296,7 +336,7 @@ def desktop(gui_smoke=False):
         draw()
     selector=ttk.Combobox(sidebar,textvariable=lang,values=['RU','EN'],state='readonly',width=7)
     selector.pack();selector.bind('<<ComboboxSelected>>',translate)
-    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('drill',import_drill),('open',open_file),('save',save_file),('layers',layer_dialog),('reset',reset)]:
+    for key,fn in [('demo',lambda:replace(demo())),('csv',import_csv),('fusion',join_files),('drill',import_drill),('open',open_file),('save',save_file),('layers',layer_dialog),('mesh',mesh_dialog),('reset',reset)]:
         labels[key]=ttk.Button(sidebar,command=guarded(fn));labels[key].pack(fill='x',pady=4)
     for variable,values in [(sample_kind,['core','channel']),(element,['Au','Ag'])]:
         choice=ttk.Combobox(sidebar,textvariable=variable,values=values,state='readonly',width=10)
@@ -341,6 +381,10 @@ def desktop(gui_smoke=False):
         layers['fault'].set(True);section=(2,-4,-1);draw()
         if canvas.find_withtag('samples') or not canvas.find_withtag('trajectory'):raise RuntimeError('Section filtering mismatch')
         section=None;draw()
+        mesh=read_obj('v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n');edges=mesh_edges(mesh);draw()
+        if len(canvas.find_withtag('mesh'))!=3:raise RuntimeError('Mesh overlay mismatch')
+        layers['mesh'].set(False);draw()
+        if canvas.find_withtag('mesh'):raise RuntimeError('Mesh visibility mismatch')
         root.destroy();print('Desktop render smoke OK');print('Fusion view smoke OK');print('Drill view smoke OK');print('Layer and section smoke OK');return
     root.mainloop()
     return exit_code
