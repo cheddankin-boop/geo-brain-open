@@ -36,3 +36,14 @@ The project welcomes constructive issues and contributions. Priorities include c
 ## Contributing
 
 Use GitHub Issues to propose improvements or report problems. Include reproducible steps and synthetic examples where possible. Do not upload confidential geological data.
+
+## Quick start (research demo)
+
+From the repository root with Python 3.10 or newer:
+
+```sh
+python -m research.demo --output demo.csv --spacing 8 --seed 42
+python -m unittest discover -s tests -v
+```
+
+The demo uses only the Python standard library and exports a synthetic **2D** section, not a 3D resource model. Choose spacing 6, 8 or 10 m. Existing output files are never overwritten. The CSV contains x, depth and gold grade in g/t. No network or API key is required. Windows executable packaging remains a development goal.
